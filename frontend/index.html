@@ -3,9 +3,215 @@
 <head>
   <meta charset="UTF-8" />
   <title>Swarm C2 Hub</title>
+  <style>
+    body {
+      font-family: system-ui, -apple-system, sans-serif;
+      background: #0f172a;
+      color: #e2e8f0;
+      margin: 24px;
+    }
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 20px;
+    }
+    .ws-badge {
+      padding: 6px 12px;
+      border-radius: 6px;
+      font-weight: 600;
+      font-size: 0.9rem;
+    }
+    .ws-connected { background: #14532d; color: #86efac; }
+    .ws-disconnected { background: #7f1d1d; color: #fca5a5; }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin-bottom: 28px;
+      background: #1e293b;
+      border-radius: 8px;
+      overflow: hidden;
+    }
+    th, td {
+      padding: 12px 14px;
+      text-align: left;
+      border-bottom: 1px solid #334155;
+    }
+    th { background: #0f172a; color: #94a3b8; font-size: 0.85rem; text-transform: uppercase; }
+
+    /* Highlight LOST_LINK rows so operators never mistake frozen data for live telemetry */
+    tr.lost-link {
+      background: #450a0a;
+      color: #fecaca;
+    }
+    .status-pill {
+      padding: 4px 8px;
+      border-radius: 4px;
+      font-weight: 700;
+      font-size: 0.8rem;
+    }
+    .status-LIVE { background: #166534; color: #bbf7d0; }
+    .status-LOST_LINK { background: #dc2626; color: #ffffff; }
+    .status-ACKED { background: #166534; color: #bbf7d0; }
+    .status-PENDING { background: #b45309; color: #fef3c7; }
+
+    button {
+      background: #334155;
+      color: #f8fafc;
+      border: 1px solid #475569;
+      padding: 6px 10px;
+      border-radius: 4px;
+      cursor: pointer;
+      margin-right: 4px;
+      font-weight: 600;
+    }
+    button:hover { background: #475569; }
+    button.btn-rtb { background: #991b1b; border-color: #b91c1c; }
+    button.btn-rtb:hover { background: #b91c1c; }
+  </style>
 </head>
 <body>
-  <h1>Swarm C2 Hub — Skeleton Running</h1>
-  <p>Waiting for telemetry WebSocket...</p>
+  <header>
+    <h1>Swarm C2 Hub — Operator Console</h1>
+    <div id="ws-status" class="ws-badge ws-disconnected">WS: CONNECTING...</div>
+  </header>
+
+  <h2>Fleet Telemetry</h2>
+  <table>
+    <thead>
+      <tr>
+        <th>Vehicle ID</th>
+        <th>Type</th>
+        <th>Status</th>
+        <th>Position (Lat, Lon)</th>
+        <th>Battery</th>
+        <th>Seq #</th>
+        <th>Stale Dropped</th>
+        <th>Age (s)</th>
+        <th>Commands</th>
+      </tr>
+    </thead>
+    <tbody id="fleet-body">
+      <tr><td colspan="9">Waiting for telemetry...</td></tr>
+    </tbody>
+  </table>
+
+  <h2>Command History (Last 25)</h2>
+  <table>
+    <thead>
+      <tr>
+        <th>ID</th>
+        <th>Vehicle</th>
+        <th>Command</th>
+        <th>Status</th>
+        <th>Created (UTC)</th>
+        <th>Acked (UTC)</th>
+      </tr>
+    </thead>
+    <tbody id="cmd-body">
+      <tr><td colspan="6">No commands issued yet.</td></tr>
+    </tbody>
+  </table>
+
+  <script>
+    const API_BASE = "http://localhost:8000";
+    const WS_URL = "ws://localhost:8000/ws/ui";
+
+    const wsStatusEl = document.getElementById("ws-status");
+    const fleetBody = document.getElementById("fleet-body");
+    const cmdBody = document.getElementById("cmd-body");
+
+    function connectWebSocket() {
+      const ws = new WebSocket(WS_URL);
+
+      ws.onopen = () => {
+        wsStatusEl.textContent = "WS: CONNECTED";
+        wsStatusEl.className = "ws-badge ws-connected";
+      };
+
+      ws.onmessage = (event) => {
+        const data = JSON.parse(event.data);
+        renderFleet(data.vehicles || []);
+        renderCommands(data.commands || []);
+      };
+
+      ws.onclose = () => {
+        wsStatusEl.textContent = "WS: DISCONNECTED (Retrying...)";
+        wsStatusEl.className = "ws-badge ws-disconnected";
+        // Auto-reconnect every 2 seconds if backend restarts
+        setTimeout(connectWebSocket, 2000);
+      };
+
+      ws.onerror = () => {
+        ws.close();
+      };
+    }
+
+    function renderFleet(vehicles) {
+      if (vehicles.length === 0) {
+        fleetBody.innerHTML = '<tr><td colspan="9">No vehicles reporting yet.</td></tr>';
+        return;
+      }
+
+      fleetBody.innerHTML = vehicles.map(v => {
+        const isLost = v.status === "LOST_LINK";
+        return `
+          <tr class="${isLost ? "lost-link" : ""}">
+            <td><strong>${v.vehicle_id}</strong></td>
+            <td>${v.vehicle_type}</td>
+            <td><span class="status-pill status-${v.status}">${v.status}</span></td>
+            <td>${v.lat.toFixed(5)}, ${v.lon.toFixed(5)}</td>
+            <td>${v.battery_pct.toFixed(1)}%</td>
+            <td>${v.seq_num}</td>
+            <td>${v.rejected_stale_count}</td>
+            <td><strong>${v.seconds_since_update.toFixed(1)}s</strong></td>
+            <td>
+              <button class="btn-rtb" onclick="sendCommand('${v.vehicle_id}', 'RTB')">RTB</button>
+              <button onclick="sendCommand('${v.vehicle_id}', 'LOITER')">LOITER</button>
+              <button onclick="sendCommand('${v.vehicle_id}', 'RESUME')">RESUME</button>
+            </td>
+          </tr>
+        `;
+      }).join("");
+    }
+
+    function renderCommands(commands) {
+      if (commands.length === 0) {
+        cmdBody.innerHTML = '<tr><td colspan="6">No commands issued yet.</td></tr>';
+        return;
+      }
+
+      // Show newest commands at the top
+      const reversed = [...commands].reverse();
+      cmdBody.innerHTML = reversed.map(c => `
+        <tr>
+          <td><code>${c.id}</code></td>
+          <td><strong>${c.vehicle_id}</strong></td>
+          <td>${c.command}</td>
+          <td><span class="status-pill status-${c.status}">${c.status}</span></td>
+          <td>${c.created_at.slice(11, 19)}</td>
+          <td>${c.acked_at ? c.acked_at.slice(11, 19) : "—"}</td>
+        </tr>
+      `).join("");
+    }
+
+    async function sendCommand(vehicleId, command) {
+      try {
+        const resp = await fetch(`${API_BASE}/vehicles/${vehicleId}/command`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ command })
+        });
+        if (!resp.ok) {
+          console.error("Command failed:", await resp.text());
+        }
+      } catch (err) {
+        console.error("Network error sending command:", err);
+      }
+    }
+
+    connectWebSocket();
+  </script>
 </body>
 </html>
